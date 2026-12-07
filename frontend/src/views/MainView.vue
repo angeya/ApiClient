@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref } from 'vue'
+import { ElButton } from 'element-plus/es/components/button/index'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { ElNotification } from 'element-plus/es/components/notification/index'
@@ -22,6 +23,7 @@ const loading = ref(true)
 const fetchVisible = ref(false)
 const fetchCode = ref('')
 const closing = ref(false)
+const FETCH_NOTICE_CLOSE_EVENT = 'fetch-notice:close'
 
 // 可拖拽调节宽度的面板状态
 const sidebarWidth = ref(260)
@@ -83,13 +85,68 @@ function stopDrag() {
 onUnmounted(() => {
   document.removeEventListener('mousemove', onDrag)
   document.removeEventListener('mouseup', stopDrag)
+  window.removeEventListener(FETCH_NOTICE_CLOSE_EVENT, closeFetchNotice)
 })
+
+let fetchNotice: ReturnType<typeof ElNotification> | null = null
+
+function closeFetchNotice() {
+  fetchNotice?.close()
+  fetchNotice = null
+}
+
+function showFetchNotice(code: string) {
+  fetchCode.value = code
+  closeFetchNotice()
+  fetchNotice = ElNotification({
+    title: '检测到 Fetch 代码',
+    message: () =>
+      h('div', {}, [
+        h('div', { style: 'margin-bottom: 8px' }, '剪贴板中包含 fetch 调用，是否导入？'),
+        h('div', { style: 'display: flex; gap: 8px' }, [
+          h(
+            ElButton,
+            {
+              size: 'small',
+              type: 'primary',
+              onClick: () => {
+                closeFetchNotice()
+                fetchVisible.value = true
+              },
+            },
+            { default: () => '导入' }
+          ),
+          h(
+            ElButton,
+            {
+              size: 'small',
+              onClick: () => {
+                closeFetchNotice()
+              },
+            },
+            { default: () => '取消' }
+          ),
+        ]),
+      ]),
+    type: 'info',
+    duration: 10000,
+    showClose: true,
+    position: 'top-right',
+  })
+}
 
 async function doClose(saveDirty: boolean) {
   if (saveDirty) {
-    for (const tab of workspace.tabs) {
+    for (const tab of [...workspace.tabs]) {
       if (tab.dirty) {
         await workspace.saveRequest(tab.rel)
+      }
+    }
+  } else {
+    // 放弃更改时，新建但未保存的请求也要从工作区移除，避免留下空节点
+    for (const tab of [...workspace.tabs]) {
+      if (workspace.isNewRequest(tab.rel)) {
+        await workspace.deleteNode(tab.rel, false)
       }
     }
   }
@@ -101,17 +158,9 @@ onMounted(async () => {
   try {
     await workspace.initApp()
     theme.initTheme(workspace.settings.theme)
+    window.addEventListener(FETCH_NOTICE_CLOSE_EVENT, closeFetchNotice)
     EventsOn('clipboard:fetch', (code: string) => {
-      fetchCode.value = code
-      ElNotification({
-        title: '检测到 Fetch 代码',
-        message: '剪贴板中包含 fetch 调用，是否导入？',
-        type: 'info',
-        duration: 8000,
-        onClick: () => {
-          fetchVisible.value = true
-        },
-      })
+      showFetchNotice(code)
     })
     EventsOn('app:close-request', async () => {
       if (closing.value) return
@@ -177,7 +226,7 @@ onMounted(async () => {
       <RightToolbar class="right-toolbar" />
     </div>
     <FetchImportDialog v-model="fetchVisible" :initial-code="fetchCode" />
-    <span class="version-badge">v0.0.2</span>
+    <span class="version-badge">v0.0.3</span>
   </div>
 </template>
 

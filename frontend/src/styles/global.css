@@ -168,10 +168,10 @@ body,
 }
 
 .el-button--primary {
-  --el-button-bg-color: var(--app-accent);
-  --el-button-hover-bg-color: var(--app-accent-hover);
-  --el-button-border-color: var(--app-accent);
-  --el-button-hover-border-color: var(--app-accent-hover);
+  --el-button-bg-color: var(--app-accent-button, var(--app-accent));
+  --el-button-hover-bg-color: var(--app-accent-button-hover, var(--app-accent-hover));
+  --el-button-border-color: var(--app-accent-button, var(--app-accent));
+  --el-button-hover-border-color: var(--app-accent-button-hover, var(--app-accent-hover));
 }
 
 .el-button {

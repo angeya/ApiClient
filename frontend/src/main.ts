@@ -3,7 +3,9 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { icons } from './icons'
-// ElMessage / ElMessageBox / ElNotification 以函数形式调用，插件无法从模板推断，需显式补样式
+// ElMessage / ElMessageBox / ElNotification / ElButton 以函数形式调用（通知中的按钮通过 h 渲染），
+// 插件无法从模板推断，需显式补样式
+import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/es/components/notification/style/css'

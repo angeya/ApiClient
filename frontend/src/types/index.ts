@@ -103,6 +103,7 @@ export interface FetchParseResult {
   url: string
   method: string
   headers: Record<string, string>
+  query: QueryParam[]
   body: string
 }
 

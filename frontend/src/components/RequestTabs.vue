@@ -14,20 +14,29 @@ function activate(id: string) {
 }
 
 async function close(id: string) {
+  const tab = workspace.tabs.find((t) => t.id === id)
+  if (!tab) return
+  const isNew = workspace.isNewRequest(tab.rel)
   const ok = await workspace.closeTab(id)
-  if (!ok) {
-    try {
-      await ElMessageBox.confirm('当前请求有未保存的更改，是否保存？', '未保存', {
-        confirmButtonText: '保存',
-        cancelButtonText: '放弃',
-        distinguishCancelAndClose: true,
-        type: 'warning',
-      })
-      const tab = workspace.tabs.find((t) => t.id === id)
-      if (tab) await workspace.saveRequest(tab.rel)
-      await workspace.forceCloseTab(id)
-    } catch (action: any) {
-      if (action === 'cancel') {
+  if (ok) return
+
+  const message = isNew
+    ? '当前请求尚未保存，是否保存？放弃将同时删除该接口。'
+    : '当前请求有未保存的更改，是否保存？'
+  try {
+    await ElMessageBox.confirm(message, '未保存', {
+      confirmButtonText: '保存',
+      cancelButtonText: '放弃',
+      distinguishCancelAndClose: true,
+      type: 'warning',
+    })
+    await workspace.saveRequest(tab.rel)
+    await workspace.forceCloseTab(id)
+  } catch (action: any) {
+    if (action === 'cancel') {
+      if (isNew) {
+        await workspace.deleteNode(tab.rel, false)
+      } else {
         await workspace.forceCloseTab(id)
       }
     }

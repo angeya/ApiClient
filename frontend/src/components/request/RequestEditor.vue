@@ -10,7 +10,7 @@ import LoadTestTab from './LoadTestTab.vue'
 import WebSocketTab from './WebSocketTab.vue'
 import type { models } from '../../../wailsjs/go/models'
 import { normalizeUrl } from '../../utils/helpers'
-import type { QueryParam, DirMeta, Header } from '../../types'
+import type { QueryParam, DirMeta, Header, Request } from '../../types'
 
 const workspace = useWorkspaceStore()
 
@@ -340,10 +340,26 @@ watch(() => workspace.activeDraft, () => {
 })
 
 /**
- * 记录每个请求上次停留的板块，切回该请求时恢复，
- * 新打开的请求没有记录，回落到默认的 Query 板块。
+ * 记录每个请求上次停留的板块，切回该请求时恢复。
+ * 新打开的请求没有记录：Query 为空而 Body 有数据时默认展示 Body，否则展示 Query。
  */
 const editorTabByRel = ref<Map<string, string>>(new Map())
+
+function hasRowContent(rows: Array<{ key?: string; value?: string; description?: string }> | undefined) {
+  return (rows || []).some(
+    (row) => (row.key || '').trim() || (row.value || '').trim() || (row.description || '').trim()
+  )
+}
+
+function defaultEditorTab(req: Request | undefined): string {
+  if (!req) return 'params'
+  if (req.bodyType === 'none') return 'params'
+  const hasBody =
+    req.bodyType === 'form-data' || req.bodyType === 'x-www-form-urlencoded'
+      ? hasRowContent(req.formData)
+      : !!(req.body || '').trim()
+  return !hasRowContent(req.query) && hasBody ? 'body' : 'params'
+}
 
 /** 清理已关闭请求留下的记录，避免重开时错误恢复 */
 function pruneEditorTabs() {
@@ -361,7 +377,7 @@ watch(() => workspace.activeTab?.rel, (rel) => {
     suppressInitialSync = false
   })
   pruneEditorTabs()
-  editorTab.value = editorTabByRel.value.get(rel) || 'params'
+  editorTab.value = editorTabByRel.value.get(rel) || defaultEditorTab(workspace.drafts.get(rel))
   loadDirMeta()
 }, { immediate: true })
 
