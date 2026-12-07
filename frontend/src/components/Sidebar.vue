@@ -12,6 +12,12 @@ import DirMetaDialog from './DirMetaDialog.vue'
 const workspace = useWorkspaceStore()
 
 const fetchDialogVisible = ref(false)
+
+function openFetchDialog() {
+  // 手动打开导入弹窗时，关闭右上角可能仍存在的检测提示
+  window.dispatchEvent(new Event('fetch-notice:close'))
+  fetchDialogVisible.value = true
+}
 const dirMetaVisible = ref(false)
 const dirMetaRel = ref('')
 const newName = ref('')
@@ -393,7 +399,7 @@ onUnmounted(() => {
       <el-button size="small" text class="toolbar-btn" @click="showCreate('', 'dir')">
         <el-icon><FolderAdd /></el-icon>目录
       </el-button>
-      <el-button size="small" text class="toolbar-btn" @click="fetchDialogVisible = true">
+      <el-button size="small" text class="toolbar-btn" @click="openFetchDialog">
         <el-icon><Download /></el-icon>Fetch
       </el-button>
     </div>

@@ -13,7 +13,7 @@
   "info": {
     "companyName": "ApiClient",
     "productName": "ApiClient",
-    "productVersion": "0.0.2.0",
+    "productVersion": "0.0.3.0",
     "copyright": "Copyright 2026",
     "comments": "ApiClient - 本地 API 调试工具"
   }

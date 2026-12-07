@@ -8,6 +8,9 @@
   --app-border: #30363d;
   --app-accent: #7ab8ff;
   --app-accent-hover: #9ecaff;
+  /* 主按钮背景单独调暗，避免深色主题下过亮 */
+  --app-accent-button: #4a8fd4;
+  --app-accent-button-hover: #6aa9e8;
   --app-danger: #ff7b72;
   --app-success: #56d364;
   --app-warning: #e3b341;

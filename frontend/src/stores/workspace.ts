@@ -40,6 +40,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const activeTabId = ref('')
   const drafts = ref<Map<string, Request>>(new Map())
   const dirtyMap = ref<Map<string, boolean>>(new Map())
+  /** 新建但尚未保存的请求：关闭标签页放弃时需要连同左侧树节点一起删除 */
+  const newRequestRels = ref<Set<string>>(new Set())
   const sending = ref(false)
   const sendingRequestId = ref('')
   const requestTimer = ref('0.0s')
@@ -50,7 +52,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     for (const v of dirtyMap.value.values()) {
       if (v) return true
     }
-    return false
+    return newRequestRels.value.size > 0
   })
 
   // 让 activeTab 依赖 dirtyMap，确保 dirty 状态变化时能触发响应式更新
@@ -91,6 +93,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeTabId.value = ''
     drafts.value.clear()
     dirtyMap.value.clear()
+    newRequestRels.value.clear()
     await reloadTree()
     return result
   }
@@ -162,6 +165,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const req = cleanupRequestForSave(current, settings.value.autoRenameOnSave)
     drafts.value.set(rel, req)
     await api.saveRequest(rel, req as any)
+    newRequestRels.value.delete(rel)
     dirtyMap.value.set(rel, false)
     const idx = tabs.value.findIndex((t) => t.rel === rel)
     if (idx !== -1) {
@@ -174,7 +178,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const idx = tabs.value.findIndex((t) => t.id === id)
     if (idx === -1) return true
     const tab = tabs.value[idx]
-    if (tab.dirty) {
+    if (tab.dirty || newRequestRels.value.has(tab.rel)) {
       return false
     }
     if (wsConnected.value.get(tab.id)) {
@@ -199,11 +203,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     }
     drafts.value.delete(tab.rel)
     dirtyMap.value.delete(tab.rel)
+    newRequestRels.value.delete(tab.rel)
     wsConnected.value.delete(tab.id)
     tabs.value.splice(idx, 1)
     if (activeTabId.value === id) {
       activeTabId.value = tabs.value[idx > 0 ? idx - 1 : 0]?.id || ''
     }
+  }
+
+  function isNewRequest(rel: string): boolean {
+    return newRequestRels.value.has(rel)
   }
 
   function setWsConnected(id: string, connected: boolean) {
@@ -232,6 +241,13 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const rel = await api.createRequest(parentRel, name, type_)
     await reloadTree()
     await loadRequest(rel)
+    // 新建请求的内容尚未由用户保存，先标记为未保存；放弃关闭时会删除节点
+    newRequestRels.value.add(rel)
+    dirtyMap.value.set(rel, true)
+    const idx = tabs.value.findIndex((t) => t.rel === rel)
+    if (idx !== -1) {
+      tabs.value.splice(idx, 1, { ...tabs.value[idx], dirty: true })
+    }
   }
 
   async function deleteNode(rel: string, isDir: boolean) {
@@ -330,6 +346,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         dirtyMap.value.delete(oldRel)
         dirtyMap.value.set(newRel, dirty)
       }
+      if (newRequestRels.value.delete(oldRel)) {
+        newRequestRels.value.add(newRel)
+      }
     }
     await reloadTree()
   }
@@ -383,6 +402,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     saveRequest,
     closeTab,
     forceCloseTab,
+    isNewRequest,
     createDir,
     createRequest,
     deleteNode,
