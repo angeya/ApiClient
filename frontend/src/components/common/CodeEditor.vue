@@ -35,6 +35,23 @@ const highlightRef = ref<HTMLPreElement | null>(null)
 const scrollRef = ref<HTMLDivElement | null>(null)
 const internalValue = ref(props.modelValue)
 
+interface FoldRange {
+  startLine: number
+  endLine: number
+  closeChar: '}' | ']'
+}
+
+interface DisplayEntry {
+  line: number
+  text: string
+  fold?: FoldRange
+}
+
+/** 只读 JSON 才提供折叠能力，编辑态保持原有输入体验 */
+const foldable = computed(() => props.readOnly && props.language === 'json')
+/** 已折叠区间的起始行集合 */
+const collapsedFolds = ref<Set<number>>(new Set())
+
 // 搜索状态
 const searchTerm = ref('')
 const matchCount = ref(0)
@@ -56,9 +73,10 @@ let resizeObserver: ResizeObserver | null = null
 watch(() => props.modelValue, (v) => {
   if (v === internalValue.value) return
   internalValue.value = v
-  // 整块内容被替换（例如切换请求标签）时重置搜索与滚动位置
+  // 整块内容被替换（例如切换请求标签）时重置搜索、折叠与滚动位置
   if (props.readOnly) {
     closeSearch()
+    collapsedFolds.value = new Set()
     scrollTop.value = 0
     nextTick(() => {
       if (scrollRef.value) scrollRef.value.scrollTop = 0
@@ -73,13 +91,95 @@ const lines = computed(() => {
   return text ? text.split('\n') : ['']
 })
 
-const lineCount = computed(() => lines.value.length)
+/**
+ * 扫描可折叠的 JSON 对象/数组区间。
+ * 只把跨行的括号纳入折叠，行内空对象/数组没有折叠价值；
+ * 字符串中的括号会被跳过，避免把内容误判为结构。
+ */
+const foldRanges = computed<Map<number, FoldRange>>(() => {
+  const map = new Map<number, FoldRange>()
+  if (!foldable.value) return map
+
+  const stack: { char: '{' | '['; line: number }[] = []
+  const text = internalValue.value || ''
+  let line = 0
+  let inString = false
+  let escaped = false
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '\n') {
+      line++
+      inString = false
+      escaped = false
+      continue
+    }
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{' || ch === '[') {
+      stack.push({ char: ch, line })
+    } else if (ch === '}' || ch === ']') {
+      const open = stack.pop()
+      if (open && ((open.char === '{' && ch === '}') || (open.char === '[' && ch === ']'))) {
+        if (open.line < line && !map.has(open.line)) {
+          map.set(open.line, { startLine: open.line, endLine: line, closeChar: ch })
+        }
+      }
+    }
+  }
+  return map
+})
+
+/** 折叠区间内需要隐藏的原始行号 */
+const hiddenLines = computed(() => {
+  const hidden = new Set<number>()
+  for (const start of collapsedFolds.value) {
+    const range = foldRanges.value.get(start)
+    if (!range) continue
+    for (let i = range.startLine + 1; i <= range.endLine; i++) hidden.add(i)
+  }
+  return hidden
+})
+
+/** 当前实际参与渲染的行（折叠区间只保留起始行） */
+const displayEntries = computed<DisplayEntry[]>(() => {
+  const hidden = hiddenLines.value
+  const entries: DisplayEntry[] = []
+  const all = lines.value
+  for (let i = 0; i < all.length; i++) {
+    if (hidden.has(i)) continue
+    entries.push({
+      line: i,
+      text: all[i],
+      fold: collapsedFolds.value.has(i) ? foldRanges.value.get(i) : undefined,
+    })
+  }
+  return entries
+})
+
+/** 原始行号 -> 渲染行序号，用于搜索命中时定位 */
+const displayIndexByLine = computed(() => {
+  const map = new Map<number, number>()
+  displayEntries.value.forEach((entry, index) => map.set(entry.line, index))
+  return map
+})
+
+const lineCount = computed(() => displayEntries.value.length)
 
 /** 大文本只读场景启用虚拟滚动 */
 const virtualEnabled = computed(() => props.readOnly && lineCount.value > VIRTUAL_THRESHOLD_LINES)
 
-/** 行号栏宽度随位数自适应 */
-const gutterWidth = computed(() => Math.max(42, String(lineCount.value).length * 8 + 14))
+/** 行号栏宽度随位数自适应（折叠按钮额外占用 22px） */
+const gutterWidth = computed(() => {
+  const digits = String(lines.value.length).length
+  return Math.max(foldable.value ? 62 : 42, digits * 8 + (foldable.value ? 32 : 14))
+})
 
 /** 当前渲染窗口的起始行（含上下缓冲） */
 const startLine = computed(() => {
@@ -95,7 +195,7 @@ const endLine = computed(() => {
   return Math.min(lineCount.value, startLine.value + visibleCount)
 })
 
-const visibleLines = computed(() => lines.value.slice(startLine.value, endLine.value))
+const visibleEntries = computed(() => displayEntries.value.slice(startLine.value, endLine.value))
 
 /** 渲染窗口的垂直偏移，保证窗口内容与滚动位置严格对齐 */
 const offsetY = computed(() => (virtualEnabled.value ? startLine.value * LINE_HEIGHT : 0))
@@ -104,15 +204,6 @@ const offsetY = computed(() => (virtualEnabled.value ? startLine.value * LINE_HE
 const virtualTotalHeight = computed(() =>
   virtualEnabled.value ? lineCount.value * LINE_HEIGHT + CONTENT_PADDING * 2 : 0
 )
-
-const visibleLineNumbers = computed(() => {
-  const start = startLine.value
-  const nums: string[] = []
-  for (let i = 0; i < visibleLines.value.length; i++) {
-    nums.push(String(start + i + 1))
-  }
-  return nums.join('\n')
-})
 
 function escapeHtml(text: string): string {
   return text
@@ -217,14 +308,69 @@ function renderLine(rawLine: string, lineIndex: number): string {
 
 /** 仅渲染可视窗口内的行，避免超大响应生成海量 DOM 节点 */
 const renderedHtml = computed(() => {
-  const start = startLine.value
-  const list = visibleLines.value
   const parts: string[] = []
-  for (let i = 0; i < list.length; i++) {
-    parts.push(renderLine(list[i], start + i))
+  for (const entry of visibleEntries.value) {
+    let html = renderLine(entry.text, entry.line)
+    if (entry.fold) {
+      html += ` <span class="fold-placeholder" data-fold-line="${entry.line}" title="点击展开">…${entry.fold.closeChar}</span>`
+    }
+    parts.push(html)
   }
   return parts.join('\n') + '\n'
 })
+
+/** 折叠导致内容变短时，把滚动位置收敛到新范围内 */
+function normalizeScrollAfterFold() {
+  nextTick(() => {
+    if (!scrollRef.value) return
+    const el = scrollRef.value
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    if (el.scrollTop > maxScroll) el.scrollTop = maxScroll
+    onReadOnlyScroll()
+  })
+}
+
+function toggleFold(line: number) {
+  if (!foldable.value || !foldRanges.value.has(line)) return
+  const next = new Set(collapsedFolds.value)
+  if (next.has(line)) next.delete(line)
+  else next.add(line)
+  collapsedFolds.value = next
+  normalizeScrollAfterFold()
+}
+
+function foldAll() {
+  if (!foldable.value) return
+  collapsedFolds.value = new Set(foldRanges.value.keys())
+  normalizeScrollAfterFold()
+}
+
+function unfoldAll() {
+  collapsedFolds.value = new Set()
+  normalizeScrollAfterFold()
+}
+
+/** 搜索命中被折叠的行时自动展开其所有祖先折叠区间 */
+function expandFoldsForLine(line: number) {
+  if (collapsedFolds.value.size === 0) return
+  let next: Set<number> | null = null
+  for (const start of collapsedFolds.value) {
+    const range = foldRanges.value.get(start)
+    if (range && line >= range.startLine && line <= range.endLine) {
+      if (!next) next = new Set(collapsedFolds.value)
+      next.delete(start)
+    }
+  }
+  if (next) collapsedFolds.value = next
+}
+
+function onHighlightClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  const placeholder = target?.closest?.('.fold-placeholder') as HTMLElement | null
+  if (!placeholder) return
+  const line = Number(placeholder.dataset.foldLine)
+  if (Number.isInteger(line)) toggleFold(line)
+}
 
 function onInput(e: Event) {
   const target = e.target as HTMLTextAreaElement
@@ -260,11 +406,13 @@ function measureViewport() {
   viewportHeight.value = scrollRef.value.clientHeight
 }
 
-/** 滚动到指定行（虚拟滚动模式下按行高换算滚动位置） */
+/** 滚动到指定原始行（虚拟滚动模式下按渲染序号换算滚动位置） */
 function scrollToLine(line: number) {
   const container = scrollRef.value
   if (!container) return
-  const elTop = CONTENT_PADDING + line * LINE_HEIGHT
+  const displayIndex = displayIndexByLine.value.get(line)
+  if (displayIndex === undefined) return
+  const elTop = CONTENT_PADDING + displayIndex * LINE_HEIGHT
   const elBottom = elTop + LINE_HEIGHT
   if (elTop < container.scrollTop) {
     container.scrollTop = elTop
@@ -273,15 +421,16 @@ function scrollToLine(line: number) {
   }
 }
 
-/** 滚动到当前命中项 */
+/** 滚动到当前命中项；命中行处于折叠区间内时先展开 */
 function scrollToCurrentMatch() {
   const line = matchLines.value[currentMatch.value]
   if (line === undefined) return
-  if (virtualEnabled.value) {
-    scrollToLine(line)
-    return
-  }
+  expandFoldsForLine(line)
   nextTick(() => {
+    if (virtualEnabled.value) {
+      scrollToLine(line)
+      return
+    }
     if (!scrollRef.value || !highlightRef.value) return
     const el = highlightRef.value.querySelector('.search-current') as HTMLElement | null
     if (!el) return
@@ -372,18 +521,50 @@ onBeforeUnmount(() => {
   closeSearch()
 })
 
-defineExpose({ openSearch, closeSearch, findNext, findPrev })
+defineExpose({ openSearch, closeSearch, findNext, findPrev, foldAll, unfoldAll })
 </script>
 
 <template>
   <div class="code-editor">
-    <div ref="gutterRef" class="code-gutter" :style="{ width: gutterWidth + 'px' }">
+    <div ref="gutterRef" class="code-gutter" :class="{ 'has-fold': foldable }" :style="{ width: gutterWidth + 'px' }">
       <template v-if="virtualEnabled">
         <div class="gutter-spacer" :style="{ height: virtualTotalHeight + 'px' }">
-          <pre class="gutter-lines" :style="{ transform: `translateY(${offsetY}px)` }">{{ visibleLineNumbers }}</pre>
+          <div class="gutter-window" :style="{ transform: `translateY(${offsetY}px)` }">
+            <div
+              v-for="entry in visibleEntries"
+              :key="entry.line"
+              class="gutter-row"
+              :style="{ height: LINE_HEIGHT + 'px' }"
+            >
+              <button
+                v-if="foldable && foldRanges.has(entry.line)"
+                class="fold-toggle"
+                :class="{ collapsed: collapsedFolds.has(entry.line) }"
+                :title="collapsedFolds.has(entry.line) ? '展开' : '折叠'"
+                @click="toggleFold(entry.line)"
+              />
+              <span class="gutter-number">{{ entry.line + 1 }}</span>
+            </div>
+          </div>
         </div>
       </template>
-      <pre v-else>{{ visibleLineNumbers }}</pre>
+      <div v-else class="gutter-static">
+        <div
+          v-for="entry in visibleEntries"
+          :key="entry.line"
+          class="gutter-row"
+          :style="{ height: LINE_HEIGHT + 'px' }"
+        >
+          <button
+            v-if="foldable && foldRanges.has(entry.line)"
+            class="fold-toggle"
+            :class="{ collapsed: collapsedFolds.has(entry.line) }"
+            :title="collapsedFolds.has(entry.line) ? '展开' : '折叠'"
+            @click="toggleFold(entry.line)"
+          />
+          <span class="gutter-number">{{ entry.line + 1 }}</span>
+        </div>
+      </div>
     </div>
 
     <template v-if="readOnly">
@@ -394,9 +575,16 @@ defineExpose({ openSearch, closeSearch, findNext, findPrev })
             class="code-highlight-readonly code-virtual-lines"
             :style="{ transform: `translateY(${offsetY}px)` }"
             v-html="renderedHtml"
+            @click="onHighlightClick"
           />
         </div>
-        <pre v-else ref="highlightRef" class="code-highlight-readonly" v-html="renderedHtml" />
+        <pre
+          v-else
+          ref="highlightRef"
+          class="code-highlight-readonly"
+          v-html="renderedHtml"
+          @click="onHighlightClick"
+        />
         <div v-if="!internalValue" class="code-placeholder">{{ placeholder }}</div>
       </div>
     </template>
@@ -475,15 +663,61 @@ defineExpose({ openSearch, closeSearch, findNext, findPrev })
   user-select: none;
 }
 
-.code-gutter pre {
-  margin: 0;
-  padding: 12px 8px 12px 0;
-  text-align: right;
+.gutter-static {
+  padding-top: 12px;
+}
+
+.gutter-row {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
   font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 20.8px;
   color: var(--app-text-secondary);
   white-space: pre;
+}
+
+.gutter-number {
+  flex: 1;
+  text-align: right;
+}
+
+.code-gutter.has-fold .gutter-number {
+  margin-left: 3px;
+}
+
+.fold-toggle {
+  position: relative;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.fold-toggle::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 5px;
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--app-text-secondary);
+  transition: transform 0.15s ease;
+}
+
+.fold-toggle.collapsed::before {
+  transform: rotate(-90deg);
+}
+
+.fold-toggle:hover::before {
+  border-top-color: var(--app-accent);
 }
 
 /* 虚拟滚动模式下的行号栏：外层撑起总高度，内层按窗口偏移 */
@@ -491,11 +725,12 @@ defineExpose({ openSearch, closeSearch, findNext, findPrev })
   position: relative;
 }
 
-.gutter-lines {
+.gutter-window {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
+  padding-top: 12px;
 }
 
 /* Read-only mode: scrollable + selectable */
@@ -599,6 +834,21 @@ defineExpose({ openSearch, closeSearch, findNext, findPrev })
 :deep(.tok-string) { color: var(--tok-string, #c3e88d); }
 :deep(.tok-num) { color: var(--tok-num, #f78c6c); }
 :deep(.tok-bool) { color: var(--tok-bool, #ff9cac); }
+
+/* 折叠占位符：点击可直接展开对应区间 */
+:deep(.fold-placeholder) {
+  color: var(--app-accent);
+  opacity: 0.75;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+:deep(.fold-placeholder:hover) {
+  opacity: 1;
+  background-color: var(--app-bg-tertiary);
+}
 
 /* 搜索命中高亮 */
 :deep(.search-match) {
