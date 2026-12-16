@@ -20,6 +20,14 @@ function toggleSearch() {
   codeEditorRef.value?.openSearch()
 }
 
+function foldAll() {
+  codeEditorRef.value?.foldAll()
+}
+
+function unfoldAll() {
+  codeEditorRef.value?.unfoldAll()
+}
+
 /**
  * 焦点在响应内容区域时，Ctrl/Cmd + F 快捷唤起搜索。
  * 只在该区域获得焦点时生效，避免抢占地址栏等其他输入框的快捷键。
@@ -172,6 +180,26 @@ const bodyTooLarge = computed(() => {
 })
 
 /**
+ * 判断响应是否按 JSON 处理。
+ * 优先看 Content-Type；缺失或写成 text/plain 等类型时，再按首尾字符做轻量判断。
+ * 超大响应不解码正文，直接按非 JSON 处理（反正也不会渲染）。
+ */
+const isJsonBody = computed(() => {
+  const res = response.value
+  if (!res || bodyTooLarge.value) return false
+  const contentType = (res.contentType || '').toLowerCase()
+  if (contentType.includes('json')) return true
+  const text = rawBodyText.value
+  const start = text.search(/\S/)
+  if (start < 0) return false
+  let end = text.length - 1
+  while (end > start && /\s/.test(text[end])) end--
+  const first = text[start]
+  const last = text[end]
+  return (first === '{' && last === '}') || (first === '[' && last === ']')
+})
+
+/**
  * 格式化结果按响应对象缓存。
  * 大响应格式化耗时较长，缓存后可避免切换请求标签时反复格式化。
  */
@@ -185,7 +213,7 @@ const formattedBody = computed(() => {
   const text = rawBodyText.value
   if (!text) return ''
   let formatted = text
-  if (res.contentType?.includes('application/json')) {
+  if (isJsonBody.value) {
     // 使用流式格式化，避免 JSON.parse/stringify 在数 MB 响应上生成庞大的中间对象图
     formatted = prettyPrintJson(text, 2) ?? text
   }
@@ -198,10 +226,7 @@ function availableBodyText(): string {
   return bodyTooLarge.value ? rawBodyText.value : formattedBody.value
 }
 
-const bodyLanguage = computed(() => {
-  if (!response.value) return 'text'
-  return response.value.contentType?.includes('application/json') ? 'json' : 'text'
-})
+const bodyLanguage = computed(() => (isJsonBody.value ? 'json' : 'text'))
 
 function headerEntries(): [string, string][] {
   if (!response.value || !response.value.headers) return []
@@ -312,6 +337,18 @@ async function downloadResponseBody() {
             @keydown="onBodyKeydown"
           >
             <div class="response-body-toolbar">
+              <template v-if="bodyLanguage === 'json'">
+                <el-tooltip content="折叠全部" placement="top">
+                  <el-button size="small" text @click="foldAll">
+                    <el-icon><Fold /></el-icon>
+                  </el-button>
+                </el-tooltip>
+                <el-tooltip content="展开全部" placement="top">
+                  <el-button size="small" text @click="unfoldAll">
+                    <el-icon><Expand /></el-icon>
+                  </el-button>
+                </el-tooltip>
+              </template>
               <el-tooltip content="搜索 (Ctrl+F)" placement="top">
                 <el-button size="small" text @click="toggleSearch">
                   <el-icon><Search /></el-icon>
