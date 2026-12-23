@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, nextTick } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { useWorkspaceStore } from '../stores/workspace'
-import { parseSwagger30, importSwaggerItems } from '../utils/swagger-import'
-import type { SwaggerImportResult, ImportItem } from '../utils/swagger-import'
+import { api } from '../services/api'
+import { previewSwaggerFile, importSwaggerFile } from '../utils/swagger-import'
+import type { SwaggerPreview, SwaggerImportResult } from '../utils/swagger-import'
+import { formatBytes } from '../utils/helpers'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
@@ -15,87 +17,81 @@ const visible = computed({
   set: (v) => emit('update:modelValue', v),
 })
 
-const step = ref<'select' | 'importing' | 'done'>('select')
+const step = ref<'select' | 'parsing' | 'confirm' | 'importing' | 'done'>('select')
 const selectedMethod = ref('swagger30')
 const progress = ref({ current: 0, total: 0, percent: 0 })
 const result = ref<SwaggerImportResult>({ success: 0, failed: 0, errors: [], cancelled: false })
-const cancelled = ref(false)
 const importFileName = ref('')
+const selectedFilePath = ref('')
+const summary = ref<SwaggerPreview | null>(null)
 
 function reset() {
   step.value = 'select'
   selectedMethod.value = 'swagger30'
   progress.value = { current: 0, total: 0, percent: 0 }
   result.value = { success: 0, failed: 0, errors: [], cancelled: false }
-  cancelled.value = false
   importFileName.value = ''
+  selectedFilePath.value = ''
+  summary.value = null
 }
 
 function handleClose() {
-  if (step.value === 'importing') return
+  if (step.value === 'parsing' || step.value === 'importing') return
   visible.value = false
   setTimeout(reset, 200)
 }
 
-function triggerFileSelect() {
+async function triggerFileSelect() {
   if (selectedMethod.value !== 'swagger30') {
     ElMessage.warning('请选择导入方式')
     return
   }
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.accept = '.json,application/json'
-  input.onchange = async () => {
-    const file = input.files?.[0]
-    if (!file) return
-    importFileName.value = file.name
-    const text = await file.text()
-    await startImport(text)
+  try {
+    const filePath = await api.pickFile()
+    if (filePath) await handleFile(filePath)
+  } catch (err) {
+    ElMessage.error(`选择文件失败: ${err}`)
   }
-  input.click()
 }
 
-async function startImport(jsonText: string) {
-  let items: ImportItem[] = []
+/** 选择文件后仅在 Go 侧解析统计，展示确认信息，不立即写入工作区 */
+async function handleFile(filePath: string) {
+  selectedFilePath.value = filePath
+  importFileName.value = filePath.split(/[\\/]/).pop() || filePath
+  step.value = 'parsing'
+  await nextTick()
   try {
-    const parseResult = parseSwagger30(jsonText)
-    items = parseResult.items
-    if (parseResult.errors.length > 0) {
-      // Log parse-level errors but continue if we have items
-      console.warn('Swagger parse warnings:', parseResult.errors)
-    }
-    if (items.length === 0) {
+    const preview = await previewSwaggerFile(filePath)
+    if (preview.total === 0) {
       ElMessage.warning('未检测到可导入的接口定义')
+      step.value = 'select'
       return
     }
+    summary.value = preview
+    step.value = 'confirm'
   } catch (err) {
     ElMessage.error(`解析失败: ${err instanceof Error ? err.message : String(err)}`)
-    return
+    step.value = 'select'
   }
+}
 
+function cancelPreview() {
+  selectedFilePath.value = ''
+  summary.value = null
+  importFileName.value = ''
+  step.value = 'select'
+}
+
+async function confirmImport() {
   step.value = 'importing'
-  progress.value = { current: 0, total: items.length, percent: 0 }
-  cancelled.value = false
+  progress.value = { current: 0, total: summary.value?.total || 1, percent: 0 }
 
   try {
-    result.value = await importSwaggerItems(items, {
+    result.value = await importSwaggerFile(selectedFilePath.value, {
       onProgress: (current, total) => {
         progress.value.current = current
         progress.value.total = total
         progress.value.percent = total > 0 ? Math.round((current / total) * 100) : 0
-      },
-      onCancelled: () => cancelled.value,
-      findExistingFolder: (name) => {
-        const segments = name.split('/').filter(Boolean)
-        if (segments.length === 0) return undefined
-        let nodes = workspace.tree || []
-        let found: typeof nodes[0] | undefined
-        for (const segment of segments) {
-          found = nodes.find((n) => n.type === 'dir' && n.name === segment)
-          if (!found) return undefined
-          nodes = found.children || []
-        }
-        return found?.path
       },
     })
     await workspace.reloadTree()
@@ -106,10 +102,6 @@ async function startImport(jsonText: string) {
   }
 }
 
-function cancelImport() {
-  cancelled.value = true
-}
-
 function closeResult() {
   visible.value = false
   setTimeout(reset, 200)
@@ -118,25 +110,23 @@ function closeResult() {
 
 <template>
   <div>
-    <!-- Full-screen overlay during import -->
-    <div v-if="step === 'importing'" class="import-overlay">
+    <!-- Full-screen overlay during parse / import -->
+    <div v-if="step === 'parsing' || step === 'importing'" class="import-overlay">
       <div class="import-overlay-content">
         <div class="importing-title">
           <el-icon :size="28" class="spin-icon"><Loading /></el-icon>
-          <span>正在导入...</span>
+          <span>{{ step === 'parsing' ? '正在解析文件...' : '正在导入...' }}</span>
         </div>
         <div class="file-name">{{ importFileName }}</div>
         <el-progress
+          v-if="step === 'importing'"
           :percentage="progress.percent"
           :stroke-width="12"
           :show-text="true"
           class="import-progress"
         />
-        <div class="progress-detail">
+        <div v-if="step === 'importing'" class="progress-detail">
           {{ progress.current }} / {{ progress.total }}
-        </div>
-        <div class="cancel-action">
-          <el-button size="default" @click="cancelImport">取消导入</el-button>
         </div>
       </div>
     </div>
@@ -144,11 +134,11 @@ function closeResult() {
     <el-dialog
       v-model="visible"
       title="导入接口"
-      width="480px"
+      width="520px"
       class="app-dialog-center"
-      :close-on-click-modal="step !== 'importing'"
-      :close-on-press-escape="step !== 'importing'"
-      :show-close="step !== 'importing'"
+      :close-on-click-modal="step !== 'parsing' && step !== 'importing'"
+      :close-on-press-escape="step !== 'parsing' && step !== 'importing'"
+      :show-close="step !== 'parsing' && step !== 'importing'"
       @close="handleClose"
     >
       <!-- Step: Select method -->
@@ -171,49 +161,98 @@ function closeResult() {
         <div class="select-actions">
           <el-button type="primary" @click="triggerFileSelect">
             <el-icon class="btn-icon"><Upload /></el-icon>
-            选择文件并导入
+            选择文件
           </el-button>
         </div>
       </div>
 
-      <!-- Step: Done -->
-    <div v-else-if="step === 'done'" class="done-step">
-      <div class="result-header">
-        <el-icon :size="36" class="result-icon" :class="result.failed > 0 ? 'warning' : 'success'">
-          <CircleCheck v-if="result.failed === 0 && !result.cancelled" />
-          <WarningFilled v-else />
-        </el-icon>
-        <div class="result-title">
-          {{ result.cancelled ? '导入已取消' : result.failed > 0 ? '导入完成（存在失败）' : '导入成功' }}
-        </div>
-      </div>
+      <!-- Step: Confirm preview -->
+      <div v-else-if="step === 'confirm' && summary" class="confirm-step">
+        <div class="confirm-title">已解析文件，是否确认导入？</div>
 
-      <div class="result-stats">
-        <div class="stat-item success">
-          <span class="stat-label">成功</span>
-          <span class="stat-value">{{ result.success }}</span>
-        </div>
-        <div class="stat-item failed">
-          <span class="stat-label">失败</span>
-          <span class="stat-value">{{ result.failed }}</span>
-        </div>
-      </div>
-
-      <div v-if="result.errors.length > 0" class="error-list">
-        <div class="error-title">失败详情（{{ result.errors.length }} 条）</div>
-        <div class="error-scroll">
-          <div v-for="(err, idx) in result.errors" :key="idx" class="error-item">
-            {{ err }}
+        <div class="summary-card">
+          <div class="summary-row">
+            <span class="summary-label">文件名</span>
+            <span class="summary-value" :title="summary.fileName">{{ summary.fileName }}</span>
+          </div>
+          <div class="summary-row">
+            <span class="summary-label">文件大小</span>
+            <span class="summary-value">{{ formatBytes(summary.fileSize) }}</span>
+          </div>
+          <div v-if="summary.title" class="summary-row">
+            <span class="summary-label">文档标题</span>
+            <span class="summary-value">{{ summary.title }}<span v-if="summary.version" class="summary-version"> ({{ summary.version }})</span></span>
+          </div>
+          <div v-if="summary.baseUrl" class="summary-row">
+            <span class="summary-label">服务地址</span>
+            <span class="summary-value summary-ellipsis" :title="summary.baseUrl">{{ summary.baseUrl }}</span>
+          </div>
+          <div class="summary-row">
+            <span class="summary-label">接口总数</span>
+            <span class="summary-value summary-count">{{ summary.total }} 个</span>
+          </div>
+          <div class="summary-row">
+            <span class="summary-label">分组目录</span>
+            <span class="summary-value">{{ summary.folderCount }} 个</span>
           </div>
         </div>
+
+        <div class="method-breakdown">
+          <span
+            v-for="(count, method) in summary.methodCounts"
+            :key="method"
+            class="method-chip"
+          >{{ method }} {{ count }}</span>
+        </div>
+
+        <div v-if="summary.warnings.length > 0" class="parse-warning">
+          有 {{ summary.warnings.length }} 条接口解析告警，将跳过这些接口。
+        </div>
+
+        <div class="confirm-actions">
+          <el-button @click="cancelPreview">重新选择</el-button>
+          <el-button type="primary" @click="confirmImport">确认导入</el-button>
+        </div>
       </div>
 
-      <div class="done-actions">
-        <el-button type="primary" @click="closeResult">关闭</el-button>
+      <!-- Step: Done -->
+      <div v-else-if="step === 'done'" class="done-step">
+        <div class="result-header">
+          <el-icon :size="36" class="result-icon" :class="result.failed > 0 ? 'warning' : 'success'">
+            <CircleCheck v-if="result.failed === 0 && !result.cancelled" />
+            <WarningFilled v-else />
+          </el-icon>
+          <div class="result-title">
+            {{ result.cancelled ? '导入已取消' : result.failed > 0 ? '导入完成（存在失败）' : '导入成功' }}
+          </div>
+        </div>
+
+        <div class="result-stats">
+          <div class="stat-item success">
+            <span class="stat-label">成功</span>
+            <span class="stat-value">{{ result.success }}</span>
+          </div>
+          <div class="stat-item failed">
+            <span class="stat-label">失败</span>
+            <span class="stat-value">{{ result.failed }}</span>
+          </div>
+        </div>
+
+        <div v-if="result.errors.length > 0" class="error-list">
+          <div class="error-title">失败详情（{{ result.errors.length }} 条）</div>
+          <div class="error-scroll">
+            <div v-for="(err, idx) in result.errors" :key="idx" class="error-item">
+              {{ err }}
+            </div>
+          </div>
+        </div>
+
+        <div class="done-actions">
+          <el-button type="primary" @click="closeResult">关闭</el-button>
+        </div>
       </div>
-    </div>
-  </el-dialog>
-</div>
+    </el-dialog>
+  </div>
 </template>
 
 <style scoped>
@@ -288,6 +327,90 @@ function closeResult() {
   margin-right: 4px;
 }
 
+/* Confirm step */
+.confirm-step {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.confirm-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.summary-card {
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background-color: var(--app-bg-secondary);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.summary-label {
+  width: 64px;
+  flex-shrink: 0;
+  color: var(--app-text-secondary);
+}
+
+.summary-value {
+  flex: 1;
+  color: var(--app-text);
+  word-break: break-all;
+}
+
+.summary-version {
+  color: var(--app-text-secondary);
+}
+
+.summary-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-count {
+  font-weight: 600;
+  color: var(--app-accent);
+}
+
+.method-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.method-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--app-border);
+  background-color: var(--app-bg-tertiary);
+  color: var(--app-text-secondary);
+}
+
+.parse-warning {
+  font-size: 12px;
+  color: var(--app-warning, #e6a23c);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
 /* Full-screen import overlay */
 .import-overlay {
   position: fixed;
@@ -297,7 +420,6 @@ function closeResult() {
   align-items: center;
   justify-content: center;
   background-color: var(--app-bg-overlay);
-  backdrop-filter: blur(2px);
 }
 
 .import-overlay-content {
@@ -353,10 +475,6 @@ function closeResult() {
 .progress-detail {
   font-size: 12px;
   color: var(--app-text-secondary);
-}
-
-.cancel-action {
-  padding-top: 8px;
 }
 
 /* Done step */

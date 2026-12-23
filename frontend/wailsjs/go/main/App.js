@@ -54,6 +54,14 @@ export function ImportRequest(arg1, arg2) {
   return window['go']['main']['App']['ImportRequest'](arg1, arg2);
 }
 
+export function ImportSwaggerFile(arg1) {
+  return window['go']['main']['App']['ImportSwaggerFile'](arg1);
+}
+
+export function ImportSwaggerItems(arg1) {
+  return window['go']['main']['App']['ImportSwaggerItems'](arg1);
+}
+
 export function InitApp() {
   return window['go']['main']['App']['InitApp']();
 }
@@ -88,6 +96,10 @@ export function OpenWorkspace(arg1) {
 
 export function ParseFetch(arg1) {
   return window['go']['main']['App']['ParseFetch'](arg1);
+}
+
+export function ParseSwaggerFile(arg1) {
+  return window['go']['main']['App']['ParseSwaggerFile'](arg1);
 }
 
 export function PickFile() {

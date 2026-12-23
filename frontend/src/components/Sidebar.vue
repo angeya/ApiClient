@@ -24,6 +24,8 @@ const newName = ref('')
 const creatingType = ref<'dir' | 'http' | 'websocket'>('http')
 const createParentRel = ref('')
 const createDialogVisible = ref(false)
+// 当前选中的目录路径，用于顶部工具栏新建时默认放入该目录
+const selectedDirRel = ref('')
 const refreshing = ref(false)
 const searchQuery = ref('')
 const activeSearchQuery = ref('')
@@ -114,7 +116,22 @@ function handleNodeClick(node: ApiNode) {
   }
 }
 
+function handleCurrentChange(data: ApiNode | undefined) {
+  selectedDirRel.value = data?.type === 'dir' ? data.path : ''
+}
+
+/** 确保目标目录已展开，便于立即看到新建的节点 */
+function expandDirByPath(rel: string) {
+  if (!rel) return
+  const pathNodes = findNodePath(workspace.tree, rel)
+  const dirNode = pathNodes?.[pathNodes.length - 1]
+  if (dirNode && dirNode.type === 'dir' && !expandedKeys.value.includes(dirNode.id)) {
+    expandedKeys.value.push(dirNode.id)
+  }
+}
+
 function showCreate(parentRel: string, type: 'dir' | 'http' | 'websocket') {
+  expandDirByPath(parentRel)
   if (type === 'dir') {
     createParentRel.value = parentRel
     creatingType.value = type
@@ -390,13 +407,31 @@ onUnmounted(() => {
 <template>
   <div class="sidebar">
     <div class="tree-toolbar">
-      <el-button size="small" text class="toolbar-btn" @click="showCreate('', 'http')">
+      <el-button
+        size="small"
+        text
+        class="toolbar-btn"
+        :title="selectedDirRel ? '在所选目录下新建 HTTP 请求' : '在根目录新建 HTTP 请求'"
+        @click="showCreate(selectedDirRel, 'http')"
+      >
         <el-icon><Plus /></el-icon>HTTP
       </el-button>
-      <el-button size="small" text class="toolbar-btn" @click="showCreate('', 'websocket')">
+      <el-button
+        size="small"
+        text
+        class="toolbar-btn"
+        :title="selectedDirRel ? '在所选目录下新建 WebSocket' : '在根目录新建 WebSocket'"
+        @click="showCreate(selectedDirRel, 'websocket')"
+      >
         <el-icon><Promotion /></el-icon>WS
       </el-button>
-      <el-button size="small" text class="toolbar-btn" @click="showCreate('', 'dir')">
+      <el-button
+        size="small"
+        text
+        class="toolbar-btn"
+        :title="selectedDirRel ? '在所选目录下新建子目录' : '在根目录新建目录'"
+        @click="showCreate(selectedDirRel, 'dir')"
+      >
         <el-icon><FolderAdd /></el-icon>目录
       </el-button>
       <el-button size="small" text class="toolbar-btn" @click="openFetchDialog">
@@ -444,6 +479,7 @@ onUnmounted(() => {
       :allow-drag="allowDrag"
       :default-expanded-keys="expandedKeys"
       @node-click="handleNodeClick"
+      @current-change="handleCurrentChange"
       @node-drop="onNodeDrop"
       @node-expand="onNodeExpand"
       @node-collapse="onNodeCollapse"

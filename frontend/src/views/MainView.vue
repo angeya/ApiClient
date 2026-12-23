@@ -226,7 +226,7 @@ onMounted(async () => {
       <RightToolbar class="right-toolbar" />
     </div>
     <FetchImportDialog v-model="fetchVisible" :initial-code="fetchCode" />
-    <span class="version-badge">v0.0.3</span>
+    <span class="version-badge">v0.0.5</span>
   </div>
 </template>
 

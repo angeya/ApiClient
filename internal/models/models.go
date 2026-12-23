@@ -188,6 +188,32 @@ type LoadTestProgress struct {
 	Running       bool    `json:"running"`
 }
 
+// SwaggerImportItem 表示一条待批量导入的接口及其目标目录。
+type SwaggerImportItem struct {
+	Folder  string  `json:"folder"`
+	Request Request `json:"request"`
+}
+
+// SwaggerImportResult 表示批量导入的统计结果。
+type SwaggerImportResult struct {
+	Success int      `json:"success"`
+	Failed  int      `json:"failed"`
+	Errors  []string `json:"errors"`
+}
+
+// SwaggerPreview 表示导入前的接口统计信息。
+type SwaggerPreview struct {
+	FileName     string         `json:"fileName"`
+	FileSize     int64          `json:"fileSize"`
+	Title        string         `json:"title"`
+	Version      string         `json:"version"`
+	BaseURL      string         `json:"baseUrl"`
+	Total        int            `json:"total"`
+	MethodCounts map[string]int `json:"methodCounts"`
+	FolderCount  int            `json:"folderCount"`
+	Warnings     []string       `json:"warnings"`
+}
+
 // LoadTestResult is emitted when a load test finishes.
 type LoadTestResult struct {
 	TotalRequests int64   `json:"totalRequests"`

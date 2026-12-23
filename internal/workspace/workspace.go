@@ -432,6 +432,77 @@ func (m *Manager) ImportRequest(parentRel string, data []byte) (string, error) {
 	return rel, m.SaveRequest(rel, req)
 }
 
+// ImportRequestsBatch 在单次调用中批量导入接口，避免逐条 IPC 往返阻塞界面。
+// onProgress 每处理 10 条或全部完成时回调一次。
+func (m *Manager) ImportRequestsBatch(items []models.SwaggerImportItem, onProgress func(current, total int)) models.SwaggerImportResult {
+	result := models.SwaggerImportResult{Errors: []string{}}
+	dirMap := make(map[string]string)
+	tree, _ := m.LoadTree()
+	for _, node := range tree {
+		indexImportDirs(node, dirMap)
+	}
+
+	total := len(items)
+	for i, item := range items {
+		parentRel, err := m.ensureImportDir(item.Folder, dirMap)
+		if err == nil {
+			var data []byte
+			data, err = json.Marshal(item.Request)
+			if err == nil {
+				_, err = m.ImportRequest(parentRel, data)
+			}
+		}
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, fmt.Sprintf("%s %s: %v", item.Request.Method, item.Request.Name, err))
+		} else {
+			result.Success++
+		}
+		if onProgress != nil && ((i+1)%10 == 0 || i+1 == total) {
+			onProgress(i+1, total)
+		}
+	}
+	return result
+}
+
+// indexImportDirs 将已有目录节点索引为「斜杠路径 -> 相对路径」。
+func indexImportDirs(node models.ApiNode, dirMap map[string]string) {
+	if node.Type != "dir" {
+		return
+	}
+	dirMap[filepath.ToSlash(node.Path)] = node.Path
+	for _, child := range node.Children {
+		indexImportDirs(child, dirMap)
+	}
+}
+
+// ensureImportDir 复用已有目录，按需逐级创建缺失目录并缓存结果。
+func (m *Manager) ensureImportDir(folderPath string, dirMap map[string]string) (string, error) {
+	normalized := strings.Trim(filepath.ToSlash(folderPath), "/")
+	if normalized == "" {
+		return "", nil
+	}
+	if rel, ok := dirMap[normalized]; ok {
+		return rel, nil
+	}
+	segments := strings.Split(normalized, "/")
+	var currentRel string
+	for i, segment := range segments {
+		subPath := strings.Join(segments[:i+1], "/")
+		if rel, ok := dirMap[subPath]; ok {
+			currentRel = rel
+			continue
+		}
+		rel, err := m.CreateDir(currentRel, segment)
+		if err != nil {
+			return "", err
+		}
+		dirMap[subPath] = rel
+		currentRel = rel
+	}
+	return currentRel, nil
+}
+
 // ExportRequest exports a request to JSON bytes.
 func (m *Manager) ExportRequest(rel string) ([]byte, error) {
 	req, err := m.LoadRequest(rel)

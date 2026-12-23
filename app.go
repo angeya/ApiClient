@@ -689,6 +689,56 @@ func (a *App) ImportRequest(parentRel string, data []byte) (string, error) {
 	return a.workspace.ImportRequest(parentRel, data)
 }
 
+// ImportSwaggerItems imports parsed Swagger requests in one batch to avoid blocking the UI with many IPC calls.
+func (a *App) ImportSwaggerItems(items []models.SwaggerImportItem) (models.SwaggerImportResult, error) {
+	if a.workspace == nil {
+		return models.SwaggerImportResult{}, fmt.Errorf("workspace not opened")
+	}
+	return a.workspace.ImportRequestsBatch(items, func(current, total int) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "swagger:import-progress", current, total)
+		}
+	}), nil
+}
+
+// ParseSwaggerFile reads and summarizes an OpenAPI 3.x file on the Go side.
+func (a *App) ParseSwaggerFile(filePath string) (models.SwaggerPreview, error) {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return models.SwaggerPreview{}, err
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return models.SwaggerPreview{}, err
+	}
+	preview, _, err := workspace.ParseSwagger30(data, filepath.Base(filePath), info.Size())
+	return preview, err
+}
+
+// ImportSwaggerFile parses and imports an OpenAPI 3.x file in one backend call.
+func (a *App) ImportSwaggerFile(filePath string) (models.SwaggerImportResult, error) {
+	if a.workspace == nil {
+		return models.SwaggerImportResult{}, fmt.Errorf("workspace not opened")
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return models.SwaggerImportResult{}, err
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return models.SwaggerImportResult{}, err
+	}
+	_, items, err := workspace.ParseSwagger30(data, filepath.Base(filePath), info.Size())
+	if err != nil {
+		return models.SwaggerImportResult{}, err
+	}
+	return a.workspace.ImportRequestsBatch(items, func(current, total int) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "swagger:import-progress", current, total)
+		}
+	}), nil
+}
+
 // ExportRequest exports a request to JSON.
 func (a *App) ExportRequest(rel string) ([]byte, error) {
 	if a.workspace == nil {

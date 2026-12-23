@@ -28,6 +28,10 @@ export function GetWorkspaceRoot():Promise<string>;
 
 export function ImportRequest(arg1:string,arg2:Array<number>):Promise<string>;
 
+export function ImportSwaggerFile(arg1:string):Promise<models.SwaggerImportResult>;
+
+export function ImportSwaggerItems(arg1:Array<models.SwaggerImportItem>):Promise<models.SwaggerImportResult>;
+
 export function InitApp():Promise<models.WorkspaceInitData>;
 
 export function LoadDirMeta(arg1:string):Promise<models.DirMeta>;
@@ -45,6 +49,8 @@ export function OpenInExplorer(arg1:string):Promise<void>;
 export function OpenWorkspace(arg1:string):Promise<void>;
 
 export function ParseFetch(arg1:string):Promise<models.FetchParseResult>;
+
+export function ParseSwaggerFile(arg1:string):Promise<models.SwaggerPreview>;
 
 export function PickFile():Promise<string>;
 
